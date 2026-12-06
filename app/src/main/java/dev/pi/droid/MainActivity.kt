@@ -39,11 +39,13 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
 import androidx.webkit.WebSettingsCompat
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import dev.pi.droid.databinding.ActivityMainBinding
 import org.json.JSONObject
 import java.io.File
+import java.util.UUID
 
 class MainActivity : AppCompatActivity() {
 
@@ -59,6 +61,11 @@ class MainActivity : AppCompatActivity() {
 
     @Volatile
     private var currentUrl: String? = null
+
+    @Volatile
+    private var bridgeToken: String? = null
+
+    private var usesWebMessageBridge = false
 
     private val fileChooserLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -84,9 +91,12 @@ class MainActivity : AppCompatActivity() {
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
+    private val storagePermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        settings = SettingsStore(this)
+        settings = SettingsStore.get(this)
 
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
@@ -128,6 +138,7 @@ class MainActivity : AppCompatActivity() {
         handleIntent(intent, firstLaunch = true)
         openedBaseUrl = settings.baseUrl
         maybeRequestNotificationPermission()
+        maybeRequestLegacyStoragePermission()
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -137,7 +148,7 @@ class MainActivity : AppCompatActivity() {
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
         CookieManager.getInstance().apply {
             setAcceptCookie(true)
-            setAcceptThirdPartyCookies(webView, true)
+            setAcceptThirdPartyCookies(webView, false)
         }
 
         webView.settings.apply {
@@ -147,7 +158,7 @@ class MainActivity : AppCompatActivity() {
             mediaPlaybackRequiresUserGesture = false
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             allowFileAccess = false
-            allowContentAccess = true
+            allowContentAccess = false
             setSupportZoom(false)
             builtInZoomControls = false
             displayZoomControls = false
@@ -164,7 +175,8 @@ class MainActivity : AppCompatActivity() {
 
         webView.webViewClient = PiWebViewClient(
             settings = settings,
-            onPageStarted = {
+            onPageStarted = { url ->
+                currentUrl = url
                 pageLoaded = false
                 hideError()
                 binding.progress.isVisible = true
@@ -203,7 +215,21 @@ class MainActivity : AppCompatActivity() {
             },
         )
 
-        webView.addJavascriptInterface(PiBridge(this), "PiDroid")
+        usesWebMessageBridge = false
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            usesWebMessageBridge = runCatching {
+                WebViewCompat.addWebMessageListener(
+                    webView,
+                    "PiDroid",
+                    setOf("*"),
+                    PiBridgeListener(this),
+                )
+                true
+            }.getOrDefault(false)
+        }
+        if (!usesWebMessageBridge) {
+            webView.addJavascriptInterface(PiBridge(this), "PiDroid")
+        }
 
         webView.setDownloadListener { url, _, contentDisposition, mimeType, _ ->
             handleDownload(url, contentDisposition, mimeType)
@@ -215,9 +241,21 @@ class MainActivity : AppCompatActivity() {
     private fun injectBridge(webView: WebView) {
         runCatching {
             val script = assets.open("pi_bridge.js").bufferedReader().use { it.readText() }
-            webView.evaluateJavascript(script, null)
+            val token = if (usesWebMessageBridge) null else UUID.randomUUID().toString()
+            bridgeToken = token
+            val prelude = if (token != null) {
+                "window.__piDroidToken=" + JSONObject.quote(token) + ";"
+            } else {
+                ""
+            }
+            webView.evaluateJavascript(prelude + script, null)
         }
     }
+
+    fun bridgeToken(): String? = bridgeToken
+
+    fun isTrustedOrigin(origin: Uri?): Boolean =
+        origin != null && settings.isTrusted(origin.toString())
 
     private fun handleIntent(intent: Intent?, firstLaunch: Boolean) {
         if (intent == null) {
@@ -314,6 +352,14 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun maybeRequestLegacyStoragePermission() {
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
+            checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+        ) {
+            storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        }
+    }
+
     private fun maybeRequestNotificationPermission() {
         if (!settings.notificationsEnabled) return
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
@@ -327,8 +373,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun openExternal(url: String, force: Boolean = false) {
         if (!force && !settings.openLinksExternally) return
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return
+        if (uri.scheme !in setOf("http", "https", "mailto", "tel")) return
         try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (_: Throwable) {
             Toast.makeText(this, R.string.load_error, Toast.LENGTH_SHORT).show()
         }
@@ -397,7 +445,7 @@ class MainActivity : AppCompatActivity() {
                         const response = await fetch(${JSONObject.quote(url)});
                         const blob = await response.blob();
                         const reader = new FileReader();
-                        reader.onload = () => PiDroid.saveBase64(
+                        reader.onload = () => window.__piDroidSaveBase64(
                           ${JSONObject.quote(name)},
                           ${JSONObject.quote(mimeType ?: "application/octet-stream")},
                           String(reader.result)
@@ -503,11 +551,33 @@ class MainActivity : AppCompatActivity() {
     }
 
     fun saveBase64(name: String, mime: String, dataUrl: String) {
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
+            checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+        ) {
+            toastDownloadFailed()
+            return
+        }
+        if (!dataUrl.startsWith("data:")) {
+            toastDownloadFailed()
+            return
+        }
+        val comma = dataUrl.indexOf(',')
+        if (comma < 0) {
+            toastDownloadFailed()
+            return
+        }
+        val payload = dataUrl.substring(comma + 1)
+        if (payload.isBlank()) {
+            toastDownloadFailed()
+            return
+        }
+        if (payload.length * 3L / 4L > MAX_DOWNLOAD_BYTES) {
+            toastDownloadFailed()
+            return
+        }
+
+        val safeName = DownloadHelper.sanitizeFileName(name)
         Thread {
-            val safeName = name
-                .replace(Regex("[^A-Za-z0-9._-]"), "_")
-                .ifBlank { "download.bin" }
-            val payload = dataUrl.substringAfter(',', dataUrl)
             try {
                 val bytes = Base64.decode(payload, Base64.DEFAULT)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -543,11 +613,15 @@ class MainActivity : AppCompatActivity() {
                     ).show()
                 }
             } catch (_: Throwable) {
-                runOnUiThread {
-                    Toast.makeText(this, R.string.download_failed, Toast.LENGTH_SHORT).show()
-                }
+                toastDownloadFailed()
             }
         }.start()
+    }
+
+    private fun toastDownloadFailed() {
+        runOnUiThread {
+            Toast.makeText(this, R.string.download_failed, Toast.LENGTH_SHORT).show()
+        }
     }
 
     override fun onResume() {
@@ -555,6 +629,12 @@ class MainActivity : AppCompatActivity() {
         stopService(Intent(this, MonitorService::class.java))
         updateKeepScreenOn()
         maybePromptBatteryOptimization()
+
+        if (settings.reloadRequested) {
+            settings.reloadRequested = false
+            settings.lastUrl = null
+            loadStartUrl()
+        }
 
         if (openedBaseUrl.isNotBlank() && openedBaseUrl != settings.baseUrl) {
             openedBaseUrl = settings.baseUrl
@@ -593,5 +673,9 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         binding.webView.destroy()
         super.onDestroy()
+    }
+
+    private companion object {
+        const val MAX_DOWNLOAD_BYTES = 32L * 1024 * 1024
     }
 }

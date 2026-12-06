@@ -5,18 +5,24 @@ class AgentMonitor(private val api: PiApi) {
 
     data class Event(val type: EventType, val sessionId: String)
 
+    data class PollResult(
+        val events: List<Event>,
+        val running: Set<String>,
+        val awaiting: Set<String>,
+    )
+
     private var previousRunning: Set<String> = emptySet()
     private var previousAwaiting: Set<String> = emptySet()
     private var seeded = false
 
-    suspend fun poll(): List<Event> {
-        val state = api.runningState() ?: return emptyList()
+    suspend fun poll(): PollResult? {
+        val state = api.runningState() ?: return null
 
         if (!seeded) {
             previousRunning = state.running
             previousAwaiting = state.awaiting
             seeded = true
-            return emptyList()
+            return PollResult(emptyList(), state.running, state.awaiting)
         }
 
         val events = mutableListOf<Event>()
@@ -28,6 +34,6 @@ class AgentMonitor(private val api: PiApi) {
 
         previousRunning = state.running
         previousAwaiting = state.awaiting
-        return events
+        return PollResult(events, state.running, state.awaiting)
     }
 }

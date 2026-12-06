@@ -83,6 +83,33 @@ object PiNotifier {
     fun notificationId(sessionId: String): Int =
         2000 + (sessionId.hashCode() and 0x7fffffff) % 100_000
 
+    fun notifyActionFailed(context: Context, sessionId: String) {
+        val id = notificationId(sessionId) + 100_000
+        val open = PendingIntent.getActivity(
+            context,
+            id,
+            Intent(context, MainActivity::class.java)
+                .putExtra(EXTRA_SESSION_ID, sessionId)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_EVENTS)
+            .setSmallIcon(R.drawable.ic_stat_pi)
+            .setContentTitle(context.getString(R.string.action_failed_title))
+            .setContentText(context.getString(R.string.action_failed_text))
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setCategory(NotificationCompat.CATEGORY_ERROR)
+            .build()
+        try {
+            NotificationManagerCompat.from(context).notify(id, notification)
+        } catch (_: SecurityException) {
+            // Notification permission revoked at runtime.
+        }
+    }
+
     fun notifyEvent(
         context: Context,
         type: AgentMonitor.EventType,
@@ -154,6 +181,7 @@ object PiNotifier {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setGroup("pi_sessions")
             .addAction(replyAction)
 
         if (type == AgentMonitor.EventType.AWAITING) {

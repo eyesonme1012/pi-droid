@@ -24,7 +24,7 @@ class PiWebViewClient(
         }
         if (settings.isTrusted(url)) return false
 
-        if (scheme == "http" || scheme == "https" || scheme == "mailto" || scheme == "tel" || scheme == "intent") {
+        if (scheme == "http" || scheme == "https" || scheme == "mailto" || scheme == "tel") {
             onExternalUrl(url)
             return true
         }

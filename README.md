@@ -15,7 +15,8 @@ Web 前端完全复用，原生层只做 WebView 做不了或做得不好的事�
 
 - 服务器地址可配，支持局域网 HTTP/HTTPS 和 `adb reverse` 的 `127.0.0.1`
 - 地址与访问密码用 Android Keystore 加密保存
-- 测试连接、清除登录 Cookie
+- 测试连接（只读，不会改写已保存配置）
+- 清除登录数据（Cookie、localStorage、IndexedDB、HTTP Auth、WebView 缓存）并自动重载页面
 
 **原生体验**
 
@@ -28,7 +29,8 @@ Web 前端完全复用，原生层只做 WebView 做不了或做得不好的事�
 
 - 退到后台后前台服务每 10 秒轮询任务状态，完成或等待输入时通知
 - 通知栏直接回复或停止（`POST /api/agent/{id}`）
-- 设置页实时显示系统通知、通知通道、电池优化状态
+- 设置页实时显示系统通知、通知通道、后台监控、电池优化状态
+- 通知栏回复/停止失败时保留原通知，并提示“操作未送达”
 - 一键跳转系统通知设置 / 电池优化白名单
 
 **文件与分享**
@@ -42,8 +44,10 @@ Web 前端完全复用，原生层只做 WebView 做不了或做得不好的事�
 
 - WebView 只允许配置的 origin（scheme + host + port）在 App 内导航
 - 外链交给系统浏览器；TLS 错误一律取消，不提供"忽略证书"开关
-- JS bridge 的每个方法都校验当前页面是否属于受信 origin
-- `allowBackup=false`，FileProvider 不导出
+- 支持 `WebMessageListener` 的 WebView 使用 origin + 主 frame 校验；老 WebView 回退到“每页随机 token”的 JS bridge，跨域 iframe 无法调用原生方法
+- 非回环地址使用 HTTP 时，设置页显示明文传输警告
+- `allowBackup=false`，FileProvider 不导出；EncryptedSharedPreferences 不可用时会明确提示
+- 通知回复/停止只在服务端确认成功后移除通知
 
 ## 快速开始
 
@@ -99,12 +103,13 @@ app/src/main/java/dev/pi/droid/
 ├─ MainActivity.kt                 WebView 生命周期、返回键、深链、文件选择、下载
 ├─ PiWebViewClient.kt              origin 白名单、SSL、错误页
 ├─ PiChromeClient.kt               进度、文件选择、权限拒绝
-├─ PiBridge.kt                     JS ↔ Kotlin（share/copy/saveBase64/keepAwake/theme）
+├─ PiBridge.kt                     JS ↔ Kotlin 兼容层（每页 token，老 WebView）
+├─ PiBridgeListener.kt             WebMessageListener（origin + main-frame 校验）
 ├─ SettingsStore.kt                EncryptedSharedPreferences + 普通偏好
 ├─ SettingsActivity.kt             地址、密码、通知、电池、常亮、外链
 ├─ PiApi.kt                        OkHttp + WebView Cookie + Basic Auth
 ├─ AgentMonitor.kt                 轮询状态并 diff 出 started/completed/awaiting
-├─ MonitorService.kt               前台服务，10s 轮询，1h 空闲自停
+├─ MonitorService.kt               前台服务，10s 轮询，无运行任务 1h 后自停
 ├─ PiNotifier.kt                   通道、常驻通知、完成/等待输入通知 + RemoteInput
 ├─ NotificationActionReceiver.kt   通知栏回复 / 停止
 ├─ BatteryOptimization.kt          电池优化状态查询与跳转
@@ -124,4 +129,4 @@ WebView 注入脚本：`app/src/main/assets/pi_bridge.js`（分享 polyfill、bl
 
 ## 版本
 
-当前 `1.00`（versionCode 100）。构建产物不进仓库，发布包通过 [Releases](https://github.com/eyesonme1012/pi-droid/releases) 提供。
+当前 `1.01`（versionCode 101）。构建产物不进仓库，发布包通过 [Releases](https://github.com/eyesonme1012/pi-droid/releases) 提供。

@@ -17,20 +17,32 @@ data class RunningState(
     val version: Long,
 )
 
-class PiApi(private val settings: SettingsStore) {
+class PiApi(
+    private val settings: SettingsStore,
+    private val baseUrlOverride: String? = null,
+    private val passwordOverride: String? = null,
+) {
+    private val baseUrl: String get() = baseUrlOverride ?: settings.baseUrl
+    private val password: String get() = passwordOverride ?: settings.password
+
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .build()
 
+    // Notification actions run inside a BroadcastReceiver's goAsync() window.
+    private val commandClient = client.newBuilder()
+        .callTimeout(9, TimeUnit.SECONDS)
+        .build()
+
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     private fun requestBuilder(path: String): Request.Builder {
-        val builder = Request.Builder().url(settings.baseUrl + path)
-        val cookie = CookieManager.getInstance().getCookie(settings.baseUrl)
+        val builder = Request.Builder().url(baseUrl + path)
+        val cookie = CookieManager.getInstance().getCookie(baseUrl)
         if (!cookie.isNullOrBlank()) builder.header("Cookie", cookie)
-        if (settings.password.isNotEmpty()) {
-            builder.header("Authorization", Credentials.basic("pi", settings.password))
+        if (password.isNotEmpty()) {
+            builder.header("Authorization", Credentials.basic("pi", password))
         }
         return builder
     }
@@ -96,7 +108,7 @@ class PiApi(private val settings: SettingsStore) {
                 val request = requestBuilder("/api/agent/$sessionId")
                     .post(body.toString().toRequestBody(jsonMediaType))
                     .build()
-                client.newCall(request).execute().use { it.isSuccessful }
+                commandClient.newCall(request).execute().use { it.isSuccessful }
             }.getOrDefault(false)
         }
 

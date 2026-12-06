@@ -8,6 +8,9 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.webkit.CookieManager
+import android.webkit.WebStorage
+import android.webkit.WebView
+import android.webkit.WebViewDatabase
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -15,6 +18,8 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.isVisible
+import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.lifecycleScope
 import dev.pi.droid.databinding.ActivitySettingsBinding
 import kotlinx.coroutines.launch
@@ -35,7 +40,7 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        settings = SettingsStore(this)
+        settings = SettingsStore.get(this)
 
         binding = ActivitySettingsBinding.inflate(layoutInflater)
         setContentView(binding.root)
@@ -51,12 +56,18 @@ class SettingsActivity : AppCompatActivity() {
 
         binding.serverUrl.setText(settings.baseUrl)
         binding.password.setText(settings.password)
+        binding.serverUrl.doAfterTextChanged { updateSecurityWarning() }
+        binding.password.doAfterTextChanged { updateSecurityWarning() }
+        updateSecurityWarning()
         binding.notificationsSwitch.isChecked = settings.notificationsEnabled
         binding.keepAwakeSwitch.isChecked = settings.keepScreenOn
         binding.externalLinksSwitch.isChecked = settings.openLinksExternally
         binding.version.text = getString(R.string.version_fmt, BuildConfig.VERSION_NAME)
 
-        binding.notificationsSwitch.setOnCheckedChangeListener { _, _ -> updateNotificationStatus() }
+        binding.notificationsSwitch.setOnCheckedChangeListener { _, _ ->
+            updateNotificationStatus()
+            updateMonitorStatus()
+        }
         binding.batterySettingsButton.setOnClickListener { BatteryOptimization.open(this) }
         binding.notificationSettingsButton.setOnClickListener {
             val blocked = getSystemService(NotificationManager::class.java)
@@ -75,6 +86,40 @@ class SettingsActivity : AppCompatActivity() {
         super.onResume()
         updateNotificationStatus()
         updateBatteryStatus()
+        updateSecurityWarning()
+        updateMonitorStatus()
+        // MainActivity starts/stops the monitor around this activity's
+        // lifecycle; refresh once that transition has settled.
+        binding.monitorStatus.postDelayed({ updateMonitorStatus() }, 800)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) updateMonitorStatus()
+    }
+
+    private fun updateMonitorStatus() {
+        binding.monitorStatus.text = getString(
+            when {
+                !settings.notificationsEnabled -> R.string.monitor_status_disabled
+                MonitorService.isRunning -> R.string.monitor_status_running
+                else -> R.string.monitor_status_stopped
+            },
+        )
+    }
+
+    private fun updateSecurityWarning() {
+        val normalized = SettingsStore.normalize(binding.serverUrl.text?.toString().orEmpty())
+        val url = normalized.toHttpUrlOrNull()
+        val insecureHttp = url?.scheme == "http" &&
+            url.host !in setOf("127.0.0.1", "localhost", "::1")
+        val message = when {
+            !settings.secureStorageAvailable -> getString(R.string.secure_storage_warning)
+            insecureHttp -> getString(R.string.http_warning)
+            else -> null
+        }
+        binding.securityWarning.isVisible = message != null
+        binding.securityWarning.text = message
     }
 
     private fun updateBatteryStatus() {
@@ -150,13 +195,17 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun testConnection() {
-        val probe = SettingsStore(this).apply {
-            baseUrl = binding.serverUrl.text?.toString().orEmpty()
-            password = binding.password.text?.toString().orEmpty()
+        val normalized = SettingsStore.normalize(binding.serverUrl.text?.toString().orEmpty())
+        val url = normalized.toHttpUrlOrNull()
+        if (url == null || (url.scheme != "http" && url.scheme != "https")) {
+            binding.serverUrlLayout.error = getString(R.string.invalid_url)
+            return
         }
+        binding.serverUrlLayout.error = null
+        val password = binding.password.text?.toString().orEmpty()
         binding.testResult.text = getString(R.string.testing)
         lifecycleScope.launch {
-            val result = runCatching { PiApi(probe).ping() }
+            val result = runCatching { PiApi(settings, normalized, password).ping() }
             binding.testResult.text = result.getOrElse {
                 getString(R.string.load_error) + ": " + (it.message ?: it.javaClass.simpleName)
             }
@@ -164,9 +213,21 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun clearCookies() {
-        CookieManager.getInstance().removeAllCookies(null)
-        CookieManager.getInstance().flush()
-        settings.lastUrl = null
-        Toast.makeText(this, R.string.clear_cookies_done, Toast.LENGTH_SHORT).show()
+        CookieManager.getInstance().removeAllCookies { _ ->
+            CookieManager.getInstance().flush()
+            WebStorage.getInstance().deleteAllData()
+            WebViewDatabase.getInstance(this).clearHttpAuthUsernamePassword()
+            runOnUiThread {
+                // clearCache() is per-WebView API; use a throwaway instance for the
+                // shared WebView cache, then destroy it immediately.
+                WebView(this).apply {
+                    clearCache(true)
+                    destroy()
+                }
+                settings.lastUrl = null
+                settings.reloadRequested = true
+                Toast.makeText(this, R.string.clear_data_done, Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 }

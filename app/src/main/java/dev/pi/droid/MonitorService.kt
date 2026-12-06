@@ -21,6 +21,7 @@ class MonitorService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        isRunning = true
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         } else {
@@ -40,7 +41,7 @@ class MonitorService : Service() {
             return START_NOT_STICKY
         }
 
-        val settings = SettingsStore(this)
+        val settings = SettingsStore.get(this)
         if (!settings.notificationsEnabled) {
             stopSelf()
             return START_NOT_STICKY
@@ -52,22 +53,29 @@ class MonitorService : Service() {
                 val monitor = AgentMonitor(api)
                 var idlePolls = 0
                 while (isActive) {
-                    val events = monitor.poll()
-                    if (events.isEmpty()) {
+                    val result = monitor.poll()
+                    if (result == null) {
                         idlePolls += 1
                     } else {
-                        idlePolls = 0
-                        val titles = api.sessionTitles()
-                        events
-                            .filter { it.type != AgentMonitor.EventType.STARTED }
-                            .forEach { event ->
-                                PiNotifier.notifyEvent(
-                                    this@MonitorService,
-                                    event.type,
-                                    event.sessionId,
-                                    titles[event.sessionId],
-                                )
-                            }
+                        if (result.events.isNotEmpty()) {
+                            val titles = api.sessionTitles()
+                            result.events
+                                .filter { it.type != AgentMonitor.EventType.STARTED }
+                                .forEach { event ->
+                                    PiNotifier.notifyEvent(
+                                        this@MonitorService,
+                                        event.type,
+                                        event.sessionId,
+                                        titles[event.sessionId],
+                                    )
+                                }
+                        }
+                        // Only idle when the server confirms nothing is running.
+                        idlePolls = if (result.running.isEmpty() && result.awaiting.isEmpty()) {
+                            idlePolls + 1
+                        } else {
+                            0
+                        }
                     }
 
                     // Stop after roughly an hour with nothing running.
@@ -84,6 +92,7 @@ class MonitorService : Service() {
     }
 
     override fun onDestroy() {
+        isRunning = false
         scope.cancel()
         super.onDestroy()
     }
@@ -91,6 +100,10 @@ class MonitorService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
+        @Volatile
+        var isRunning = false
+            private set
+
         private const val POLL_INTERVAL_MS = 10_000L
     }
 }

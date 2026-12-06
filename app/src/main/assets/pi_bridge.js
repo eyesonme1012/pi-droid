@@ -5,15 +5,37 @@
   var bridge = window.PiDroid;
   if (!bridge) return;
 
+  var legacy = typeof bridge.share === "function";
+  var hasBridge = legacy || typeof bridge.postMessage === "function";
+
+  var call = function (op, payload) {
+    if (legacy) {
+      var token = window.__piDroidToken;
+      if (!token) return;
+      if (op === "share") bridge.share(token, String(payload.text));
+      else if (op === "copy") bridge.copy(token, String(payload.text));
+      else if (op === "saveBase64") bridge.saveBase64(token, String(payload.name), String(payload.mime || ""), String(payload.data));
+      else if (op === "keepAwake") bridge.keepAwake(token, !!payload.enabled);
+      else if (op === "setPageTheme") bridge.setPageTheme(token, String(payload.color || ""), !!payload.dark);
+    } else if (typeof bridge.postMessage === "function") {
+      bridge.postMessage(JSON.stringify(Object.assign({ op: op }, payload)));
+    }
+  };
+
+  // Blob downloads are triggered from native code; keep one stable entry point.
+  window.__piDroidSaveBase64 = function (name, mime, data) {
+    call("saveBase64", { name: name, mime: mime, data: data });
+  };
+
   // pi-web is a PWA; native share is the one Web API worth polyfilling.
   try {
-    if (!navigator.share && typeof bridge.share === "function") {
+    if (!navigator.share && hasBridge) {
       Object.defineProperty(navigator, "share", {
         configurable: true,
         value: function (data) {
           var text = "";
           if (data) text = data.text || data.title || data.url || "";
-          if (text) bridge.share(String(text));
+          if (text) call("share", { text: String(text) });
           return Promise.resolve();
         }
       });
@@ -33,7 +55,11 @@
             return new Promise(function (resolve, reject) {
               var reader = new FileReader();
               reader.onload = function () {
-                bridge.saveBase64(name || "download.bin", mime || blob.type || "application/octet-stream", String(reader.result));
+                call("saveBase64", {
+                  name: name || "download.bin",
+                  mime: mime || blob.type || "application/octet-stream",
+                  data: String(reader.result)
+                });
                 resolve(true);
               };
               reader.onerror = reject;
@@ -53,7 +79,7 @@
       var streaming = !!document.querySelector('[data-streaming="true"], .pi-streaming, [aria-busy="true"]');
       if (streaming !== last) {
         last = streaming;
-        if (typeof bridge.keepAwake === "function") bridge.keepAwake(streaming);
+        if (hasBridge) call("keepAwake", { enabled: streaming });
       }
     };
     var observer = new MutationObserver(check);
@@ -95,9 +121,9 @@
     var emitTheme = function () {
       var dark = document.documentElement.classList.contains("dark");
       var color = topBackgroundColor();
-      if (typeof bridge.setPageTheme === "function") bridge.setPageTheme(color, !!dark);
+      if (hasBridge) call("setPageTheme", { color: color, dark: !!dark });
     };
-    if (typeof bridge.setPageTheme === "function") {
+    if (hasBridge) {
       var themeObserver = new MutationObserver(emitTheme);
       themeObserver.observe(document.documentElement, {
         attributes: true,

@@ -11,6 +11,15 @@ import okhttp3.Credentials
 
 object DownloadHelper {
 
+    fun sanitizeFileName(raw: String): String {
+        val base = raw.substringAfterLast('/').substringAfterLast('\\')
+        return base
+            .replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .trim('.')
+            .take(120)
+            .ifBlank { "download.bin" }
+    }
+
     fun enqueue(
         context: Context,
         url: String,
@@ -18,9 +27,9 @@ object DownloadHelper {
         mimeType: String?,
         settings: SettingsStore,
     ) {
-        val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
-            .replace('/', '_')
-            .ifBlank { "download.bin" }
+        val fileName = sanitizeFileName(
+            URLUtil.guessFileName(url, contentDisposition, mimeType),
+        )
 
         val request = DownloadManager.Request(Uri.parse(url))
             .setTitle(fileName)

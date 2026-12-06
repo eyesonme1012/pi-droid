@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 class NotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -22,16 +23,26 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                val api = PiApi(SettingsStore(context))
-                when (action) {
-                    PiNotifier.ACTION_REPLY -> if (!reply.isNullOrBlank()) {
-                        api.prompt(sessionId, reply.trim())
+                val success = withTimeoutOrNull(9_500) {
+                    val api = PiApi(SettingsStore.get(context))
+                    when (action) {
+                        PiNotifier.ACTION_REPLY -> if (!reply.isNullOrBlank()) {
+                            api.prompt(sessionId, reply.trim())
+                        } else {
+                            false
+                        }
+                        PiNotifier.ACTION_ABORT -> api.abort(sessionId)
+                        else -> false
                     }
-                    PiNotifier.ACTION_ABORT -> api.abort(sessionId)
-                }
-                withContext(Dispatchers.Main) {
-                    NotificationManagerCompat.from(context)
-                        .cancel(PiNotifier.notificationId(sessionId))
+                } ?: false
+
+                if (success) {
+                    withContext(Dispatchers.Main) {
+                        NotificationManagerCompat.from(context)
+                            .cancel(PiNotifier.notificationId(sessionId))
+                    }
+                } else {
+                    PiNotifier.notifyActionFailed(context, sessionId)
                 }
             } finally {
                 pendingResult.finish()

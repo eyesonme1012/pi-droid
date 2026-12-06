@@ -6,7 +6,7 @@ import android.net.Uri
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 
-class SettingsStore(context: Context) {
+class SettingsStore private constructor(context: Context) {
     private val appContext = context.applicationContext
 
     private val secure: SharedPreferences = try {
@@ -27,6 +27,9 @@ class SettingsStore(context: Context) {
 
     private val plain: SharedPreferences =
         appContext.getSharedPreferences("pi_droid", Context.MODE_PRIVATE)
+
+    val secureStorageAvailable: Boolean
+        get() = secure is EncryptedSharedPreferences
 
     var baseUrl: String
         get() = normalize(secure.getString(KEY_BASE_URL, DEFAULT_BASE_URL) ?: DEFAULT_BASE_URL)
@@ -55,6 +58,10 @@ class SettingsStore(context: Context) {
     var batteryPromptShown: Boolean
         get() = plain.getBoolean(KEY_BATTERY_PROMPT, false)
         set(value) = plain.edit().putBoolean(KEY_BATTERY_PROMPT, value).apply()
+
+    var reloadRequested: Boolean
+        get() = plain.getBoolean(KEY_RELOAD_REQUESTED, false)
+        set(value) = plain.edit().putBoolean(KEY_RELOAD_REQUESTED, value).apply()
 
     /** Last theme reported by pi-web, used to avoid a light flash on cold start. */
     var lastPageDark: Boolean?
@@ -86,6 +93,14 @@ class SettingsStore(context: Context) {
     }
 
     companion object {
+        @Volatile
+        private var instance: SettingsStore? = null
+
+        fun get(context: Context): SettingsStore =
+            instance ?: synchronized(this) {
+                instance ?: SettingsStore(context.applicationContext).also { instance = it }
+            }
+
         const val DEFAULT_BASE_URL = "http://127.0.0.1:30141"
 
         private const val KEY_BASE_URL = "base_url"
@@ -95,6 +110,7 @@ class SettingsStore(context: Context) {
         private const val KEY_EXTERNAL_LINKS = "external_links"
         private const val KEY_LAST_URL = "last_url"
         private const val KEY_BATTERY_PROMPT = "battery_prompt"
+        private const val KEY_RELOAD_REQUESTED = "reload_requested"
         private const val KEY_LAST_PAGE_DARK = "last_page_dark"
         private const val KEY_LAST_PAGE_COLOR = "last_page_color"
 
