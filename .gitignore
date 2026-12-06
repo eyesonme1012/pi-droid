@@ -8,3 +8,4 @@ local.properties
 dist/
 .kotlin/
 .playwright-mcp/
+.pi/handoff.md
