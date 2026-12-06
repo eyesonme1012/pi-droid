@@ -1,0 +1,41 @@
+package dev.pi.droid
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.RemoteInput
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class NotificationActionReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val sessionId = intent.getStringExtra(PiNotifier.EXTRA_SESSION_ID) ?: return
+        val action = intent.action ?: return
+        val reply = RemoteInput.getResultsFromIntent(intent)
+            ?.getCharSequence(PiNotifier.KEY_REPLY)
+            ?.toString()
+
+        val pendingResult = goAsync()
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                val api = PiApi(SettingsStore(context))
+                when (action) {
+                    PiNotifier.ACTION_REPLY -> if (!reply.isNullOrBlank()) {
+                        api.prompt(sessionId, reply.trim())
+                    }
+                    PiNotifier.ACTION_ABORT -> api.abort(sessionId)
+                }
+                withContext(Dispatchers.Main) {
+                    NotificationManagerCompat.from(context)
+                        .cancel(PiNotifier.notificationId(sessionId))
+                }
+            } finally {
+                pendingResult.finish()
+            }
+        }
+    }
+}
