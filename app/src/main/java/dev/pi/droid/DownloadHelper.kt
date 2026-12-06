@@ -30,11 +30,13 @@ object DownloadHelper {
             .setAllowedOverMetered(true)
             .setAllowedOverRoaming(true)
 
-        CookieManager.getInstance().getCookie(settings.baseUrl)?.let {
-            request.addRequestHeader("Cookie", it)
-        }
-        if (settings.password.isNotEmpty()) {
-            request.addRequestHeader("Authorization", Credentials.basic("pi", settings.password))
+        if (settings.isTrusted(url)) {
+            CookieManager.getInstance().getCookie(settings.baseUrl)?.let {
+                request.addRequestHeader("Cookie", it)
+            }
+            if (settings.password.isNotEmpty()) {
+                request.addRequestHeader("Authorization", Credentials.basic("pi", settings.password))
+            }
         }
 
         try {

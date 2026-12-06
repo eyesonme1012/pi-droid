@@ -198,6 +198,9 @@ class MainActivity : AppCompatActivity() {
             },
             onFileChooser = { callback, params -> showFileChooser(callback, params) },
             onTitle = { title -> binding.pageTitle.text = title },
+            onOpenWindow = { url ->
+                if (settings.isTrusted(url)) loadUrl(url) else openExternal(url)
+            },
         )
 
         webView.addJavascriptInterface(PiBridge(this), "PiDroid")
