@@ -89,7 +89,7 @@ aarch64 构建机的 `aapt2` 处理方式见 [docs/BUILD.md](docs/BUILD.md)。
 
 - **HTTP 仅限可信网络。** 应用允许明文流量（局域网 / `adb reverse` 需要），密码以 Basic Auth 传输，可被同网段嗅探。跨网络访问请用 HTTPS 反向代理或 VPN。
 - TLS 证书错误不会绕过；暂未实现证书指纹固定。
-- 访问密码只用于原生后台通知请求；页面登录仍由 Pi Web 自己的 Cookie 负责。
+- 访问密码只用于原生后台请求（通知轮询、通知栏回复、下载等）；页面登录仍由 Pi Web 自己的 Cookie 负责。
 - 仓库不包含任何凭证。
 
 ## 项目结构
@@ -124,4 +124,4 @@ WebView 注入脚本：`app/src/main/assets/pi_bridge.js`（分享 polyfill、bl
 
 ## 版本
 
-当前 `1.00`（versionCode 100）。构建产物不进仓库，发布包通过 Releases 提供。
+当前 `1.00`（versionCode 100）。构建产物不进仓库，发布包通过 [Releases](https://github.com/eyesonme1012/pi-droid/releases) 提供。
