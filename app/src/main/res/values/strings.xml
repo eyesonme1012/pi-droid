@@ -48,6 +48,8 @@
     <string name="session_done_title">Pi 已完成</string>
     <string name="session_input_title">Pi 等待你的输入</string>
     <string name="session_untitled">未命名会话</string>
+    <string name="session_summary_title">Pi 任务通知</string>
+    <string name="session_summary_text">最近会话</string>
     <string name="reply">回复</string>
     <string name="reply_hint">继续对话…</string>
     <string name="abort">停止</string>

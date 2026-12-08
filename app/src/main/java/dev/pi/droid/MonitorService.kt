@@ -50,13 +50,19 @@ class MonitorService : Service() {
         if (pollJob == null) {
             pollJob = scope.launch {
                 val api = PiApi(settings)
-                val monitor = AgentMonitor(api)
+                val monitor = AgentMonitor(pollState = { api.runningState() })
+                val backoff = PollBackoff()
                 var idlePolls = 0
+                var delayMs = backoff.currentDelayMs
                 while (isActive) {
                     val result = monitor.poll()
                     if (result == null) {
-                        idlePolls += 1
+                        // Network/server failure: back off, break the consecutive
+                        // idle streak, and never stop the service because of it.
+                        delayMs = backoff.onFailure()
+                        idlePolls = 0
                     } else {
+                        delayMs = backoff.onSuccess()
                         if (result.events.isNotEmpty()) {
                             val titles = api.sessionTitles()
                             result.events
@@ -70,7 +76,7 @@ class MonitorService : Service() {
                                     )
                                 }
                         }
-                        // Only idle when the server confirms nothing is running.
+                        // Only idle when a successful poll confirms nothing is running.
                         idlePolls = if (result.running.isEmpty() && result.awaiting.isEmpty()) {
                             idlePolls + 1
                         } else {
@@ -78,12 +84,13 @@ class MonitorService : Service() {
                         }
                     }
 
-                    // Stop after roughly an hour with nothing running.
-                    if (idlePolls > 360) {
+                    // Stop after roughly an hour of consecutive successful polls
+                    // with nothing running or awaiting input.
+                    if (idlePolls >= 360) {
                         stopSelf()
                         break
                     }
-                    delay(POLL_INTERVAL_MS)
+                    delay(delayMs)
                 }
             }
         }
@@ -103,7 +110,5 @@ class MonitorService : Service() {
         @Volatile
         var isRunning = false
             private set
-
-        private const val POLL_INTERVAL_MS = 10_000L
     }
 }

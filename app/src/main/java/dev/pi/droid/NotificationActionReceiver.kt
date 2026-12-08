@@ -3,7 +3,6 @@ package dev.pi.droid
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,8 +37,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
                 if (success) {
                     withContext(Dispatchers.Main) {
-                        NotificationManagerCompat.from(context)
-                            .cancel(PiNotifier.notificationId(sessionId))
+                        PiNotifier.cancelSessionNotification(context, sessionId)
                     }
                 } else {
                     PiNotifier.notifyActionFailed(context, sessionId)

@@ -1,6 +1,9 @@
 package dev.pi.droid
 
-class AgentMonitor(private val api: PiApi) {
+class AgentMonitor(
+    private val pollState: suspend () -> RunningState?,
+    private val debouncer: EventDebouncer = EventDebouncer(),
+) {
     enum class EventType { STARTED, COMPLETED, AWAITING }
 
     data class Event(val type: EventType, val sessionId: String)
@@ -16,7 +19,7 @@ class AgentMonitor(private val api: PiApi) {
     private var seeded = false
 
     suspend fun poll(): PollResult? {
-        val state = api.runningState() ?: return null
+        val state = pollState() ?: return null
 
         if (!seeded) {
             previousRunning = state.running
@@ -34,6 +37,10 @@ class AgentMonitor(private val api: PiApi) {
 
         previousRunning = state.running
         previousAwaiting = state.awaiting
-        return PollResult(events, state.running, state.awaiting)
+        return PollResult(
+            events = events.filter { debouncer.shouldEmit(it) },
+            running = state.running,
+            awaiting = state.awaiting,
+        )
     }
 }

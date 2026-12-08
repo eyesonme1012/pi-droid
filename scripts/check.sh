@@ -3,4 +3,4 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-./gradlew --console=plain check assembleDebug
+./gradlew --offline --console=plain check assembleDebug

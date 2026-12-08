@@ -9,6 +9,8 @@ import android.content.Intent
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
+import java.util.ArrayDeque
+import java.util.Collections
 
 object PiNotifier {
     const val CHANNEL_MONITOR = "pi_monitor"
@@ -23,6 +25,13 @@ object PiNotifier {
     const val KEY_REPLY = "reply_text"
 
     const val MONITOR_NOTIFICATION_ID = 1001
+    const val SUMMARY_NOTIFICATION_ID = 1002
+
+    private const val GROUP_SESSIONS = "pi_sessions"
+    private const val MAX_SUMMARY_LINES = 5
+
+    private val recentTitles = ArrayDeque<String>()
+    private val activeSessionIds = Collections.synchronizedSet(mutableSetOf<Int>())
 
     fun createChannels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
@@ -181,7 +190,7 @@ object PiNotifier {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setGroup("pi_sessions")
+            .setGroup(GROUP_SESSIONS)
             .addAction(replyAction)
 
         if (type == AgentMonitor.EventType.AWAITING) {
@@ -190,8 +199,91 @@ object PiNotifier {
 
         try {
             NotificationManagerCompat.from(context).notify(id, builder.build())
+            activeSessionIds.add(id)
+            recordSessionTitle(text)
+            notifySummary(context)
         } catch (_: SecurityException) {
             // Notification permission revoked at runtime; nothing else to do.
         }
+    }
+
+    /**
+     * Posts the group summary notification (InboxStyle) with the five most
+     * recent session titles. The summary is auto-cancellable and is removed
+     * once the last child notification in the group is gone.
+     */
+    fun notifySummary(context: Context) {
+        if (recentTitles.isEmpty()) {
+            try {
+                NotificationManagerCompat.from(context).cancel(SUMMARY_NOTIFICATION_ID)
+            } catch (_: SecurityException) {
+                // Notification permission revoked at runtime.
+            }
+            return
+        }
+
+        val titles = recentTitles.toList()
+        val summaryText = context.getString(R.string.session_summary_text)
+        val inbox = NotificationCompat.InboxStyle()
+            .setBigContentTitle(context.getString(R.string.session_summary_title))
+            .setSummaryText(summaryText)
+        titles.takeLast(MAX_SUMMARY_LINES).forEach { inbox.addLine(it) }
+
+        val open = PendingIntent.getActivity(
+            context,
+            SUMMARY_NOTIFICATION_ID,
+            Intent(context, MainActivity::class.java).addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP,
+            ),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_EVENTS)
+            .setSmallIcon(R.drawable.ic_stat_pi)
+            .setContentTitle(context.getString(R.string.session_summary_title))
+            .setContentText(summaryText)
+            .setStyle(inbox)
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .setGroup(GROUP_SESSIONS)
+            .setGroupSummary(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .build()
+
+        try {
+            NotificationManagerCompat.from(context).notify(SUMMARY_NOTIFICATION_ID, notification)
+        } catch (_: SecurityException) {
+            // Notification permission revoked at runtime.
+        }
+    }
+
+    /**
+     * Cancels a single session notification and, when no child notifications
+     * remain in the group, also cancels the group summary.
+     */
+    fun cancelSessionNotification(context: Context, sessionId: String) {
+        val id = notificationId(sessionId)
+        try {
+            NotificationManagerCompat.from(context).cancel(id)
+        } catch (_: SecurityException) {
+            // Notification permission revoked at runtime.
+        }
+        activeSessionIds.remove(id)
+        if (activeSessionIds.isEmpty()) {
+            try {
+                NotificationManagerCompat.from(context).cancel(SUMMARY_NOTIFICATION_ID)
+            } catch (_: SecurityException) {
+                // Notification permission revoked at runtime.
+            }
+        }
+    }
+
+    private fun recordSessionTitle(text: String) {
+        if (recentTitles.size >= MAX_SUMMARY_LINES) {
+            recentTitles.removeFirst()
+        }
+        recentTitles.addLast(text)
     }
 }
