@@ -9,7 +9,6 @@ import android.content.Intent
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
-import java.util.ArrayDeque
 import java.util.Collections
 
 object PiNotifier {
@@ -21,6 +20,7 @@ object PiNotifier {
     const val ACTION_REPLY = "dev.pi.droid.action.REPLY"
     const val ACTION_ABORT = "dev.pi.droid.action.ABORT"
     const val ACTION_DISMISS = "dev.pi.droid.action.DISMISS"
+    const val ACTION_DISMISS_ALL = "dev.pi.droid.action.DISMISS_ALL"
 
     const val EXTRA_SESSION_ID = "session_id"
     const val KEY_REPLY = "reply_text"
@@ -31,7 +31,7 @@ object PiNotifier {
     private const val GROUP_SESSIONS = "pi_sessions"
     private const val MAX_SUMMARY_LINES = 5
 
-    private val recentTitles = ArrayDeque<String>()
+    private val recentTitles = linkedMapOf<Int, String>()
     private val activeSessionIds = Collections.synchronizedSet(mutableSetOf<Int>())
 
     fun createChannels(context: Context) {
@@ -120,6 +120,7 @@ object PiNotifier {
         }
     }
 
+    @Synchronized
     fun notifyEvent(
         context: Context,
         type: AgentMonitor.EventType,
@@ -215,7 +216,7 @@ object PiNotifier {
         activeSessionIds.add(id)
         try {
             NotificationManagerCompat.from(context).notify(id, builder.build())
-            recordSessionTitle(text)
+            recordSessionTitle(id, text)
             notifySummary(context)
         } catch (_: SecurityException) {
             // Notification permission revoked at runtime; clean up bookkeeping.
@@ -228,17 +229,14 @@ object PiNotifier {
      * recent session titles. The summary is auto-cancellable and is removed
      * once the last child notification in the group is gone.
      */
+    @Synchronized
     fun notifySummary(context: Context) {
         if (recentTitles.isEmpty()) {
-            try {
-                NotificationManagerCompat.from(context).cancel(SUMMARY_NOTIFICATION_ID)
-            } catch (_: SecurityException) {
-                // Notification permission revoked at runtime.
-            }
+            cancelSummary(context)
             return
         }
 
-        val titles = recentTitles.toList()
+        val titles = recentTitles.values.toList()
         val summaryText = context.getString(R.string.session_summary_text)
         val inbox = NotificationCompat.InboxStyle()
             .setBigContentTitle(context.getString(R.string.session_summary_title))
@@ -254,12 +252,21 @@ object PiNotifier {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        // 划掉汇总通知时把同组的子通知一起清掉，否则会留下一堆孤儿通知。
+        val dismissAll = PendingIntent.getBroadcast(
+            context,
+            SUMMARY_NOTIFICATION_ID + 1,
+            Intent(context, NotificationActionReceiver::class.java).setAction(ACTION_DISMISS_ALL),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
         val notification = NotificationCompat.Builder(context, CHANNEL_EVENTS)
             .setSmallIcon(R.drawable.ic_stat_pi)
             .setContentTitle(context.getString(R.string.session_summary_title))
             .setContentText(summaryText)
             .setStyle(inbox)
             .setContentIntent(open)
+            .setDeleteIntent(dismissAll)
             .setAutoCancel(true)
             .setGroup(GROUP_SESSIONS)
             .setGroupSummary(true)
@@ -279,6 +286,7 @@ object PiNotifier {
      * Cancels a single session notification and, when no child notifications
      * remain in the group, also cancels the group summary.
      */
+    @Synchronized
     fun cancelSessionNotification(context: Context, sessionId: String) {
         val id = notificationId(sessionId)
         try {
@@ -290,26 +298,71 @@ object PiNotifier {
     }
 
     /** Called from the notification's delete intent when the user swipes it away. */
+    @Synchronized
     fun handleNotificationDismissed(context: Context, sessionId: String) {
         removeActiveSession(context, notificationId(sessionId))
     }
 
+    /** Called when the user swipes away the group summary notification. */
+    @Synchronized
+    fun cancelAllSessionNotifications(context: Context) {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        if (manager != null) {
+            manager.activeNotifications
+                .filter { it.notification.group == GROUP_SESSIONS }
+                .forEach { sbn ->
+                    if (sbn.tag == null) manager.cancel(sbn.id) else manager.cancel(sbn.tag, sbn.id)
+                }
+        }
+        activeSessionIds.clear()
+        recentTitles.clear()
+    }
+
+    @Synchronized
     private fun removeActiveSession(context: Context, id: Int) {
         activeSessionIds.remove(id)
-        if (activeSessionIds.isEmpty()) {
+        recentTitles.remove(id)
+        // Trust the real notification list over in-process bookkeeping: the
+        // process may have been restarted, leaving the bookkeeping empty while
+        // the summary is still on screen.
+        if (!hasOtherSessionNotifications(context, id)) {
+            activeSessionIds.clear()
             recentTitles.clear()
-            try {
-                NotificationManagerCompat.from(context).cancel(SUMMARY_NOTIFICATION_ID)
-            } catch (_: SecurityException) {
-                // Notification permission revoked at runtime.
-            }
+            cancelSummary(context)
+            return
+        }
+        // 还有别的会话通知：重发汇总，去掉刚消失的那一条。
+        if (recentTitles.isNotEmpty()) notifySummary(context)
+    }
+
+    /**
+     * Reads the real notification list instead of trusting in-process state, so
+     * a process restart cannot leave a stale summary behind.
+     */
+    private fun hasOtherSessionNotifications(context: Context, exceptId: Int): Boolean {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return false
+        return manager.activeNotifications.any {
+            it.id != exceptId &&
+                it.id != SUMMARY_NOTIFICATION_ID &&
+                it.notification.group == GROUP_SESSIONS
         }
     }
 
-    private fun recordSessionTitle(text: String) {
-        if (recentTitles.size >= MAX_SUMMARY_LINES) {
-            recentTitles.removeFirst()
+    private fun cancelSummary(context: Context) {
+        try {
+            NotificationManagerCompat.from(context).cancel(SUMMARY_NOTIFICATION_ID)
+        } catch (_: SecurityException) {
+            // Notification permission revoked at runtime.
         }
-        recentTitles.addLast(text)
+    }
+
+    private fun recordSessionTitle(id: Int, text: String) {
+        // Re-insert so the map stays in "most recently notified last" order.
+        recentTitles.remove(id)
+        recentTitles[id] = text
+        while (recentTitles.size > MAX_SUMMARY_LINES) {
+            val oldest = recentTitles.keys.firstOrNull() ?: break
+            recentTitles.remove(oldest)
+        }
     }
 }

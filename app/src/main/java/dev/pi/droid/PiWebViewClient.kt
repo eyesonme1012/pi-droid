@@ -24,6 +24,11 @@ class PiWebViewClient(
         }
         if (settings.isTrusted(url)) return false
 
+        if ((scheme == "http" || scheme == "https") && !settings.openLinksExternally) {
+            // User chose to keep browsing inside the app: let the WebView load it.
+            return false
+        }
+
         if (scheme == "http" || scheme == "https" || scheme == "mailto" || scheme == "tel") {
             onExternalUrl(url)
             return true

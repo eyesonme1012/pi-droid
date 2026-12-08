@@ -7,11 +7,13 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.inputmethod.EditorInfo
 import android.webkit.CookieManager
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewDatabase
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.NotificationManagerCompat
@@ -21,6 +23,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
 import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.lifecycleScope
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import dev.pi.droid.databinding.ActivitySettingsBinding
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -29,6 +32,9 @@ class SettingsActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivitySettingsBinding
     private lateinit var settings: SettingsStore
+
+    /** Form snapshot taken after the last successful save, for unsaved-change checks. */
+    private var savedForm: String? = null
 
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -52,7 +58,18 @@ class SettingsActivity : AppCompatActivity() {
             insets
         }
 
-        binding.toolbar.setNavigationOnClickListener { finish() }
+        binding.toolbar.setNavigationOnClickListener { confirmLeave() }
+        binding.toolbar.setOnMenuItemClickListener { item ->
+            if (item.itemId == R.id.action_save) {
+                save()
+                true
+            } else {
+                false
+            }
+        }
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() = confirmLeave()
+        })
 
         binding.serverUrl.setText(settings.baseUrl)
         binding.password.setText(settings.password)
@@ -80,6 +97,40 @@ class SettingsActivity : AppCompatActivity() {
         binding.saveButton.setOnClickListener { save() }
         binding.testButton.setOnClickListener { testConnection() }
         binding.clearCookiesButton.setOnClickListener { clearCookies() }
+        // 键盘上的「完成」直接保存，不用再滑到底部找按钮。
+        binding.password.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                save()
+                true
+            } else {
+                false
+            }
+        }
+
+        savedForm = formSnapshot()
+    }
+
+    private fun formSnapshot(): String = listOf(
+        binding.serverUrl.text?.toString().orEmpty().trim(),
+        binding.password.text?.toString().orEmpty(),
+        binding.notificationsSwitch.isChecked,
+        binding.keepAwakeSwitch.isChecked,
+        binding.externalLinksSwitch.isChecked,
+    ).joinToString("\u0000")
+
+    /** 防误触：表里有未保存的改动时，返回/点左上角先确认。 */
+    private fun confirmLeave() {
+        if (formSnapshot() == savedForm) {
+            finish()
+            return
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.unsaved_title)
+            .setMessage(R.string.unsaved_message)
+            .setPositiveButton(R.string.save_and_exit) { _, _ -> save() }
+            .setNegativeButton(R.string.discard_changes) { _, _ -> finish() }
+            .setNeutralButton(R.string.keep_editing, null)
+            .show()
     }
 
     override fun onResume() {
@@ -166,22 +217,44 @@ class SettingsActivity : AppCompatActivity() {
         startActivity(intent)
     }
 
-    private fun save() {
+    private fun validatedUrl(): String? {
         val normalized = SettingsStore.normalize(binding.serverUrl.text?.toString().orEmpty())
         val url = normalized.toHttpUrlOrNull()
-        if (url == null || (url.scheme != "http" && url.scheme != "https")) {
-            binding.serverUrlLayout.error = getString(R.string.invalid_url)
+        if (url == null || (url.scheme != "http" && url.scheme != "https")) return null
+        return normalized
+    }
+
+    /** 错误提示在页面顶部，保存按钮在底部：不滚上去用户会以为按钮没反应。 */
+    private fun showInvalidUrl() {
+        binding.serverUrlLayout.error = getString(R.string.invalid_url)
+        binding.settingsScroll.smoothScrollTo(0, 0)
+        binding.serverUrl.requestFocus()
+        Toast.makeText(this, R.string.invalid_url, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun save() {
+        val normalized = validatedUrl()
+        if (normalized == null) {
+            showInvalidUrl()
             return
         }
         binding.serverUrlLayout.error = null
 
-        val changed = settings.baseUrl != normalized
+        val oldBaseUrl = settings.baseUrl
+        val oldPassword = settings.password
+        val newPassword = binding.password.text?.toString().orEmpty()
+        val baseUrlChanged = oldBaseUrl != normalized
+        val passwordChanged = oldPassword != newPassword
+
         settings.baseUrl = normalized
-        settings.password = binding.password.text?.toString().orEmpty()
+        settings.isConfigured = true
+        settings.password = newPassword
         settings.notificationsEnabled = binding.notificationsSwitch.isChecked
         settings.keepScreenOn = binding.keepAwakeSwitch.isChecked
         settings.openLinksExternally = binding.externalLinksSwitch.isChecked
-        if (changed) settings.lastUrl = null
+        if (baseUrlChanged) settings.lastUrl = null
+        // 换密码后旧 Cookie 可能已失效，让主页重新走一次登录。
+        if (passwordChanged) settings.reloadRequested = true
 
         if (binding.notificationsSwitch.isChecked &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -190,25 +263,27 @@ class SettingsActivity : AppCompatActivity() {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
 
+        savedForm = formSnapshot()
         Toast.makeText(this, R.string.saved, Toast.LENGTH_SHORT).show()
         finish()
     }
 
     private fun testConnection() {
-        val normalized = SettingsStore.normalize(binding.serverUrl.text?.toString().orEmpty())
-        val url = normalized.toHttpUrlOrNull()
-        if (url == null || (url.scheme != "http" && url.scheme != "https")) {
-            binding.serverUrlLayout.error = getString(R.string.invalid_url)
+        val normalized = validatedUrl()
+        if (normalized == null) {
+            showInvalidUrl()
             return
         }
         binding.serverUrlLayout.error = null
         val password = binding.password.text?.toString().orEmpty()
         binding.testResult.text = getString(R.string.testing)
+        binding.testButton.isEnabled = false
         lifecycleScope.launch {
             val result = runCatching { PiApi(settings, normalized, password).ping() }
             binding.testResult.text = result.getOrElse {
                 getString(R.string.load_error) + ": " + (it.message ?: it.javaClass.simpleName)
             }
+            binding.testButton.isEnabled = true
         }
     }
 

@@ -13,8 +13,14 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 class NotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val sessionId = intent.getStringExtra(PiNotifier.EXTRA_SESSION_ID) ?: return
         val action = intent.action ?: return
+
+        if (action == PiNotifier.ACTION_DISMISS_ALL) {
+            PiNotifier.cancelAllSessionNotifications(context)
+            return
+        }
+
+        val sessionId = intent.getStringExtra(PiNotifier.EXTRA_SESSION_ID) ?: return
 
         if (action == PiNotifier.ACTION_DISMISS) {
             PiNotifier.handleNotificationDismissed(context, sessionId)

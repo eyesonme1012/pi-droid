@@ -20,14 +20,16 @@ Web 前端完全复用，原生层只做 WebView 做不了或做得不好的事�
 
 **原生体验**
 
-- 顶部原生栏：标题 + 刷新 + 设置，没有底栏
+- 顶部原生栏：标题 + 刷新 + 设置 + 更多（分享链接 / 在系统浏览器打开），没有底栏
 - 状态栏 / 导航栏沉浸：跟随页面真实背景色，冷启动复用上次颜色避免白闪
-- 返回键优先在 WebView 内后退
+- 返回键优先在 WebView 内后退；连续按两次退出
+- 首次启动未配置地址时，错误页直接说明怎么填，而不是只给一句加载失败
 - 可设置浏览时保持屏幕常亮；流式输出时自动保持
 
 **通知**
 
-- 退到后台后前台服务每 10 秒轮询任务状态，完成或等待输入时通知
+- 退到后台后前台服务轮询任务状态（10s 起步，网络失败时退避到 60s），完成或等待输入时通知
+- 汇总通知：多条会话通知折叠成一条，划掉汇总会一并清掉子通知
 - 通知栏直接回复或停止（`POST /api/agent/{id}`）
 - 设置页实时显示系统通知、通知通道、后台监控、电池优化状态
 - 通知栏回复/停止失败时保留原通知，并提示“操作未送达”
@@ -36,14 +38,21 @@ Web 前端完全复用，原生层只做 WebView 做不了或做得不好的事�
 **文件与分享**
 
 - `<input type=file>` 走系统文件选择器，支持拍照
-- 下载走 `DownloadManager`；`blob:` 下载通过 JS bridge 存到 `Download/PiDroid`
-- 从其他 App 分享文本进入，自动复制到剪贴板
+- 下载走 `DownloadManager`；`blob:` 下载通过 JS bridge 存到 `Download/PiDroid`，保存后可直接点「打开」
+- 从其他 App 分享文本、或选中文本后「更多 → Pi Droid」，自动复制到剪贴板
 - 深链：`pidroid://session/<id>`、`pidroid://settings`、`pidroid://new`
+
+**设置页**
+
+- 顶部工具栏与底部都有「保存」，键盘「完成」也能保存
+- 有未保存改动时返回会先确认；旋转屏幕不会丢掉正在编辑的内容
+- 地址非法时自动滚回顶部并高亮输入框（保存按钮在页面底部）
+- 关闭「外部链接用系统浏览器打开」时，网页链接改为在 App 内打开，不再静默无响应
 
 **安全**
 
 - WebView 只允许配置的 origin（scheme + host + port）在 App 内导航
-- 外链交给系统浏览器；TLS 错误一律取消，不提供"忽略证书"开关
+- 外链默认交给系统浏览器（可关闭，关闭后在 App 内打开）；TLS 错误一律取消，不提供"忽略证书"开关
 - 支持 `WebMessageListener` 的 WebView 使用 origin + 主 frame 校验；老 WebView 回退到“每页随机 token”的 JS bridge，跨域 iframe 无法调用原生方法
 - 非回环地址使用 HTTP 时，设置页显示明文传输警告
 - `allowBackup=false`，FileProvider 不导出；EncryptedSharedPreferences 不可用时会明确提示
@@ -125,8 +134,8 @@ WebView 注入脚本：`app/src/main/assets/pi_bridge.js`（分享 polyfill、bl
 - 终端没有原生快捷键条（Esc / Tab / Ctrl / 方向键）。
 - 暂未做证书指纹固定。
 - 后台服务在部分国产 ROM 上仍需手动允许自启动/无限制。
-- 只有 debug 构建，尚未配置 release 签名与混淆；没有自动化测试。
+- 只有 debug 构建，尚未配置 release 签名与混淆；JVM 单测覆盖差集/退避/去抖，暂无 UI 自动化测试。
 
 ## 版本
 
-当前 `1.01`（versionCode 101）。构建产物不进仓库，发布包通过 [Releases](https://github.com/eyesonme1012/pi-droid/releases) 提供。
+当前 `1.02`（versionCode 102）。构建产物不进仓库，发布包通过 [Releases](https://github.com/eyesonme1012/pi-droid/releases) 提供。

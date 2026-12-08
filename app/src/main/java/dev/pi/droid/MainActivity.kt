@@ -26,6 +26,7 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
+import android.widget.PopupMenu
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
@@ -42,6 +43,7 @@ import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.snackbar.Snackbar
 import dev.pi.droid.databinding.ActivityMainBinding
 import org.json.JSONObject
 import java.io.File
@@ -58,6 +60,7 @@ class MainActivity : AppCompatActivity() {
     private var pageLoaded = false
     private var streamingAwake = false
     private var openedBaseUrl = ""
+    private var configuredWhenOpened = false
 
     @Volatile
     private var currentUrl: String? = null
@@ -118,6 +121,7 @@ class MainActivity : AppCompatActivity() {
         binding.errorSettingsButton.setOnClickListener { openSettings() }
         binding.refreshButton.setOnClickListener { refreshPage() }
         binding.nativeSettingsButton.setOnClickListener { openSettings() }
+        binding.moreButton.setOnClickListener { showMoreMenu() }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -137,6 +141,7 @@ class MainActivity : AppCompatActivity() {
 
         handleIntent(intent, firstLaunch = true)
         openedBaseUrl = settings.baseUrl
+        configuredWhenOpened = settings.isConfigured
         maybeRequestNotificationPermission()
         maybeRequestLegacyStoragePermission()
     }
@@ -196,7 +201,7 @@ class MainActivity : AppCompatActivity() {
                 binding.progress.isVisible = false
                 showError(description)
             },
-            onExternalUrl = { url -> openExternal(url) },
+            onExternalUrl = { url -> handleExternalUrl(url) },
             onSslError = {
                 pageLoaded = false
                 showError(getString(R.string.ssl_error))
@@ -211,7 +216,7 @@ class MainActivity : AppCompatActivity() {
             onFileChooser = { callback, params -> showFileChooser(callback, params) },
             onTitle = { title -> binding.pageTitle.text = title },
             onOpenWindow = { url ->
-                if (settings.isTrusted(url)) loadUrl(url) else openExternal(url)
+                if (settings.isTrusted(url)) loadUrl(url) else handleExternalUrl(url)
             },
         )
 
@@ -263,8 +268,15 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("text/") == true) {
-            val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+        val isShareText = intent.action == Intent.ACTION_SEND &&
+            intent.type?.startsWith("text/") == true
+        val isProcessText = intent.action == Intent.ACTION_PROCESS_TEXT
+        if (isShareText || isProcessText) {
+            val text = if (isProcessText) {
+                intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
+            } else {
+                intent.getStringExtra(Intent.EXTRA_TEXT)
+            }
             if (!text.isNullOrBlank()) {
                 copyText(text)
                 Toast.makeText(this, R.string.shared_text_received, Toast.LENGTH_SHORT).show()
@@ -382,8 +394,52 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * 非受信 origin 的链接点进来时走这里。关闭「外部链接用系统浏览器打开」
+     * 只意味着把网页链接留在 App 内，而不是什么都不做。
+     */
+    private fun handleExternalUrl(url: String) {
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return
+        val isWeb = uri.scheme == "http" || uri.scheme == "https"
+        if (isWeb && !settings.openLinksExternally) {
+            loadUrl(url)
+            return
+        }
+        // mailto:/tel: 无法在 WebView 里打开，始终交给系统处理。
+        openExternal(url, force = !isWeb)
+    }
+
+    private fun showMoreMenu() {
+        val popup = PopupMenu(this, binding.moreButton)
+        popup.menuInflater.inflate(R.menu.main_menu, popup.menu)
+        val pageUrl = currentUrl
+        popup.menu.findItem(R.id.action_share).isEnabled = !pageUrl.isNullOrBlank()
+        popup.menu.findItem(R.id.action_open_in_browser).isEnabled =
+            pageUrl?.startsWith("http") == true
+        popup.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                R.id.action_share -> {
+                    currentUrl?.let(::launchShare)
+                    true
+                }
+                R.id.action_open_in_browser -> {
+                    currentUrl?.let { openExternal(it, force = true) }
+                    true
+                }
+                else -> false
+            }
+        }
+        popup.show()
+    }
+
     private fun showError(detail: String) {
-        binding.errorDetail.text = detail.ifBlank { getString(R.string.load_error) }
+        if (!settings.isConfigured) {
+            binding.errorTitle.setText(R.string.onboarding_title)
+            binding.errorDetail.text = getString(R.string.onboarding_detail)
+        } else {
+            binding.errorTitle.setText(R.string.load_error)
+            binding.errorDetail.text = detail.ifBlank { getString(R.string.load_error) }
+        }
         binding.errorView.isVisible = true
     }
 
@@ -529,6 +585,7 @@ class MainActivity : AppCompatActivity() {
         val tint = ColorStateList.valueOf(ColorUtils.setAlphaComponent(icon, 200))
         binding.refreshButton.imageTintList = tint
         binding.nativeSettingsButton.imageTintList = tint
+        binding.moreButton.imageTintList = tint
         binding.pageTitle.setTextColor(ColorUtils.setAlphaComponent(icon, 230))
 
         WindowCompat.getInsetsController(window, binding.root).apply {
@@ -577,13 +634,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         val safeName = DownloadHelper.sanitizeFileName(name)
+        val contentType = mime.ifBlank { "application/octet-stream" }
         Thread {
             try {
                 val bytes = Base64.decode(payload, Base64.DEFAULT)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val savedUri: Uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     val values = ContentValues().apply {
                         put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
-                        put(MediaStore.MediaColumns.MIME_TYPE, mime.ifBlank { "application/octet-stream" })
+                        put(MediaStore.MediaColumns.MIME_TYPE, contentType)
                         put(
                             MediaStore.MediaColumns.RELATIVE_PATH,
                             Environment.DIRECTORY_DOWNLOADS + "/PiDroid",
@@ -591,11 +649,12 @@ class MainActivity : AppCompatActivity() {
                         put(MediaStore.MediaColumns.IS_PENDING, 1)
                     }
                     val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                    if (uri == null) throw IllegalStateException("insert failed")
+                        ?: throw IllegalStateException("insert failed")
                     contentResolver.openOutputStream(uri).use { it?.write(bytes) }
                     values.clear()
                     values.put(MediaStore.MediaColumns.IS_PENDING, 0)
                     contentResolver.update(uri, values, null, null)
+                    uri
                 } else {
                     val dir = File(
                         Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
@@ -604,18 +663,31 @@ class MainActivity : AppCompatActivity() {
                     val file = File(dir, safeName)
                     file.writeBytes(bytes)
                     MediaScannerConnection.scanFile(this, arrayOf(file.absolutePath), arrayOf(mime), null)
+                    FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
                 }
-                runOnUiThread {
-                    Toast.makeText(
-                        this,
-                        getString(R.string.download_saved, safeName),
-                        Toast.LENGTH_LONG,
-                    ).show()
-                }
+                runOnUiThread { showDownloadSaved(safeName, contentType, savedUri) }
             } catch (_: Throwable) {
                 toastDownloadFailed()
             }
         }.start()
+    }
+
+    private fun showDownloadSaved(name: String, mime: String, uri: Uri) {
+        if (isFinishing || isDestroyed) return
+        Snackbar.make(
+            binding.root,
+            getString(R.string.download_saved, name),
+            Snackbar.LENGTH_LONG,
+        ).setAction(R.string.open) { openSavedFile(uri, mime) }.show()
+    }
+
+    private fun openSavedFile(uri: Uri, mime: String) {
+        val intent = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, mime)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        runCatching { startActivity(intent) }.onFailure {
+            Toast.makeText(this, R.string.no_app_for_file, Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun toastDownloadFailed() {
@@ -640,6 +712,17 @@ class MainActivity : AppCompatActivity() {
             openedBaseUrl = settings.baseUrl
             settings.lastUrl = null
             loadStartUrl()
+        }
+
+        // First-run onboarding: loading the default 127.0.0.1 URL fails, so the
+        // error page points at Settings. Reload as soon as the address is saved.
+        if (!configuredWhenOpened && settings.isConfigured) {
+            configuredWhenOpened = true
+            openedBaseUrl = settings.baseUrl
+            settings.lastUrl = null
+            loadStartUrl()
+        } else {
+            configuredWhenOpened = settings.isConfigured
         }
     }
 

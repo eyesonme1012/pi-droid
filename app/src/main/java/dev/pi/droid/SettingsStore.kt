@@ -35,6 +35,14 @@ class SettingsStore private constructor(context: Context) {
         get() = normalize(secure.getString(KEY_BASE_URL, DEFAULT_BASE_URL) ?: DEFAULT_BASE_URL)
         set(value) = secure.edit().putString(KEY_BASE_URL, normalize(value)).apply()
 
+    /**
+     * 用户是否至少保存过一次服务器地址。用来区分「首次启动还没配置」和
+     * 「配置过但这次连不上」，两者的错误页引导措辞不同。
+     */
+    var isConfigured: Boolean
+        get() = plain.getBoolean(KEY_CONFIGURED, false) || baseUrl != DEFAULT_BASE_URL
+        set(value) = plain.edit().putBoolean(KEY_CONFIGURED, value).apply()
+
     var password: String
         get() = secure.getString(KEY_PASSWORD, "") ?: ""
         set(value) = secure.edit().putString(KEY_PASSWORD, value).apply()
@@ -104,6 +112,7 @@ class SettingsStore private constructor(context: Context) {
         const val DEFAULT_BASE_URL = "http://127.0.0.1:30141"
 
         private const val KEY_BASE_URL = "base_url"
+        private const val KEY_CONFIGURED = "base_url_configured"
         private const val KEY_PASSWORD = "password"
         private const val KEY_NOTIFICATIONS = "notifications"
         private const val KEY_KEEP_AWAKE = "keep_awake"
