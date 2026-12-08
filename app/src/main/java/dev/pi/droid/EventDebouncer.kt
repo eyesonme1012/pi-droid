@@ -21,6 +21,7 @@ class EventDebouncer(
         }
         val key = "${event.type}:${event.sessionId}"
         val now = nowMs()
+        pruneExpired(now)
         val last = lastEmittedAt[key]
         if (last != null && now - last < windowMs) {
             return false
@@ -28,6 +29,18 @@ class EventDebouncer(
         lastEmittedAt[key] = now
         return true
     }
+
+    /** Drops timestamps that can no longer suppress an event. */
+    private fun pruneExpired(now: Long) {
+        val iterator = lastEmittedAt.entries.iterator()
+        while (iterator.hasNext()) {
+            if (now - iterator.next().value >= windowMs) {
+                iterator.remove()
+            }
+        }
+    }
+
+    internal fun trackedEventCount(): Int = lastEmittedAt.size
 
     companion object {
         const val DEFAULT_WINDOW_MS = 30_000L

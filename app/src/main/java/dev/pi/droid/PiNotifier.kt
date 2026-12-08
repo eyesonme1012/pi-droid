@@ -20,6 +20,7 @@ object PiNotifier {
     const val ACTION_STOP_MONITOR = "dev.pi.droid.action.STOP_MONITOR"
     const val ACTION_REPLY = "dev.pi.droid.action.REPLY"
     const val ACTION_ABORT = "dev.pi.droid.action.ABORT"
+    const val ACTION_DISMISS = "dev.pi.droid.action.DISMISS"
 
     const val EXTRA_SESSION_ID = "session_id"
     const val KEY_REPLY = "reply_text"
@@ -180,6 +181,17 @@ object PiNotifier {
             abortPending,
         ).build()
 
+        val dismissIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = ACTION_DISMISS
+            putExtra(EXTRA_SESSION_ID, sessionId)
+        }
+        val dismissPending = PendingIntent.getBroadcast(
+            context,
+            id + 3,
+            dismissIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
         val builder = NotificationCompat.Builder(context, CHANNEL_EVENTS)
             .setSmallIcon(R.drawable.ic_stat_pi)
             .setContentTitle(title)
@@ -191,19 +203,23 @@ object PiNotifier {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setGroup(GROUP_SESSIONS)
+            .setDeleteIntent(dismissPending)
             .addAction(replyAction)
 
         if (type == AgentMonitor.EventType.AWAITING) {
             builder.addAction(abortAction)
         }
 
+        // Register before posting: the delete intent can arrive immediately
+        // after the notification becomes visible.
+        activeSessionIds.add(id)
         try {
             NotificationManagerCompat.from(context).notify(id, builder.build())
-            activeSessionIds.add(id)
             recordSessionTitle(text)
             notifySummary(context)
         } catch (_: SecurityException) {
-            // Notification permission revoked at runtime; nothing else to do.
+            // Notification permission revoked at runtime; clean up bookkeeping.
+            removeActiveSession(context, id)
         }
     }
 
@@ -270,8 +286,18 @@ object PiNotifier {
         } catch (_: SecurityException) {
             // Notification permission revoked at runtime.
         }
+        removeActiveSession(context, id)
+    }
+
+    /** Called from the notification's delete intent when the user swipes it away. */
+    fun handleNotificationDismissed(context: Context, sessionId: String) {
+        removeActiveSession(context, notificationId(sessionId))
+    }
+
+    private fun removeActiveSession(context: Context, id: Int) {
         activeSessionIds.remove(id)
         if (activeSessionIds.isEmpty()) {
+            recentTitles.clear()
             try {
                 NotificationManagerCompat.from(context).cancel(SUMMARY_NOTIFICATION_ID)
             } catch (_: SecurityException) {

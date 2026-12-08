@@ -1,15 +1,15 @@
 # STATE
 
 目标：通知系统修复落地（聚合 / 退避 / 去抖 / 单测），修掉"多会话刷屏"和"断网静默停服"。
-在做：分支 `fix/notifications` 已提交 `c5b44d8`，等待合并到 `main`。
-下一步：① 合并（或先打 APK 试用）② 补两条 review 意见 ③ 更新 CHANGELOG.md。
+在做：两条 review 意见已补，改动留在工作区待提交。
+下一步：① 合并（或先打 APK 试用）② 提交 review 补丁 ③ 更新 CHANGELOG.md。
 卡住：无。
 
-## 待补的两条 review 意见
+## 已补的两条 review 意见
 
-1. `PiNotifier.activeSessionIds` 未处理"用户手动划掉通知"→ 给单条通知加 `setDeleteIntent`
-   同步移除记账，否则组摘要可能残留。
-2. `EventDebouncer.lastEmittedAt` 无过期清理 → 长期运行会缓慢增长（数量级很小，可加窗口外清理）。
+1. `PiNotifier.activeSessionIds` 已给单条通知加 `setDeleteIntent`，用户划掉时经
+   `NotificationActionReceiver` 同步移除记账，并在组内为空时取消 summary。
+2. `EventDebouncer.lastEmittedAt` 已在每次查表前清理窗口外条目，并加了单测。
 
 ## 验收
 
@@ -18,7 +18,7 @@
 ./gradlew --offline test      # 7 个单测
 ```
 
-当前结果：BUILD SUCCESSFUL，7/7 通过。
+当前结果：BUILD SUCCESSFUL，8/8 通过。
 
 ## 背景
 

@@ -44,4 +44,18 @@
 
 结果：`BUILD SUCCESSFUL`，7 个 JVM 单测全部通过，`lint` + `test` + `assembleDebug` 通过。
 
+## Review 补丁（批次 1 后续）
+
+### 1. 用户划掉通知时同步记账
+- `PiNotifier` 新增 `ACTION_DISMISS`，单条事件通知设置 `setDeleteIntent(...)`，指向 `NotificationActionReceiver`。
+- Receiver 收到 dismiss 后不再走网络，直接调用 `handleNotificationDismissed()`：从 `activeSessionIds` 移除对应 id；若组内已无通知，清空 `recentTitles` 并取消 summary。
+- 回复/停止成功的 `cancelSessionNotification()` 复用同一套 `removeActiveSession()`。
+
+### 2. 去抖状态过期清理
+- `EventDebouncer.shouldEmit()` 在查表前调用 `pruneExpired(now)`，删除 `now - last >= windowMs` 的条目，避免长期运行缓慢增长。
+- 新增 `trackedEventCount()` 供测试断言。
+- `EventDebouncerTest` 新增 `expiredTimestampsArePruned`：两条旧记录在 30s 后只保留新 key。
+
+验证：`./scripts/check.sh` 通过，8 个 JVM 单测全部通过（`AgentMonitorTest` 3 + `EventDebouncerTest` 3 + `PollBackoffTest` 2）。
+
 未提交任何改动（按要求留在工作区）。

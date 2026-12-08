@@ -15,6 +15,12 @@ class NotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val sessionId = intent.getStringExtra(PiNotifier.EXTRA_SESSION_ID) ?: return
         val action = intent.action ?: return
+
+        if (action == PiNotifier.ACTION_DISMISS) {
+            PiNotifier.handleNotificationDismissed(context, sessionId)
+            return
+        }
+
         val reply = RemoteInput.getResultsFromIntent(intent)
             ?.getCharSequence(PiNotifier.KEY_REPLY)
             ?.toString()
