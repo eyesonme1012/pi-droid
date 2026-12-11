@@ -65,16 +65,22 @@ class MonitorService : Service() {
                         delayMs = backoff.onSuccess()
                         if (result.events.isNotEmpty()) {
                             val titles = api.sessionTitles()
-                            result.events
+                            val notifiable = result.events
                                 .filter { it.type != AgentMonitor.EventType.STARTED }
-                                .forEach { event ->
-                                    PiNotifier.notifyEvent(
-                                        this@MonitorService,
-                                        event.type,
-                                        event.sessionId,
-                                        titles[event.sessionId],
-                                    )
-                                }
+                            notifiable.forEach { event ->
+                                PiNotifier.notifyEvent(
+                                    this@MonitorService,
+                                    event.type,
+                                    event.sessionId,
+                                    titles[event.sessionId],
+                                )
+                            }
+                            // 一轮工作完成后把 App 拉到前台（默认开启，可在设置里关）。
+                            if (settings.autoForegroundEnabled) {
+                                notifiable
+                                    .firstOrNull { it.type == AgentMonitor.EventType.COMPLETED }
+                                    ?.let { AppForeground.bringToFront(this@MonitorService, it.sessionId) }
+                            }
                         }
                         // Only idle when a successful poll confirms nothing is running.
                         idlePolls = if (result.running.isEmpty() && result.awaiting.isEmpty()) {

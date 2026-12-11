@@ -14,6 +14,7 @@ import java.util.Collections
 object PiNotifier {
     const val CHANNEL_MONITOR = "pi_monitor"
     const val CHANNEL_EVENTS = "pi_events_v2"
+    const val CHANNEL_EVENTS_SILENT = "pi_events_silent_v1"
     private const val LEGACY_CHANNEL_EVENTS = "pi_events"
 
     const val ACTION_STOP_MONITOR = "dev.pi.droid.action.STOP_MONITOR"
@@ -55,7 +56,20 @@ object PiNotifier {
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
 
-        manager.createNotificationChannels(listOf(monitor, events))
+        // 通道的重要性创建后不可程序修改，所以「关掉提示音」只能走另一个
+        // 静音通道，而不是给同一通道换 sound。
+        val silentEvents = NotificationChannel(
+            CHANNEL_EVENTS_SILENT,
+            context.getString(R.string.notification_channel_events_silent),
+            NotificationManager.IMPORTANCE_DEFAULT,
+        ).apply {
+            setSound(null, null)
+            enableVibration(false)
+            description = context.getString(R.string.notification_sound_helper)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        }
+
+        manager.createNotificationChannels(listOf(monitor, events, silentEvents))
         // Recreate from a new id so existing installs pick up public lock-screen
         // visibility; the old channel keeps whatever the user configured.
         manager.deleteNotificationChannel(LEGACY_CHANNEL_EVENTS)
@@ -93,6 +107,10 @@ object PiNotifier {
     fun notificationId(sessionId: String): Int =
         2000 + (sessionId.hashCode() and 0x7fffffff) % 100_000
 
+    /** 根据用户开关选通道：响铃通道或静音通道。 */
+    private fun eventChannel(context: Context): String =
+        if (SettingsStore.get(context).notificationSoundEnabled) CHANNEL_EVENTS else CHANNEL_EVENTS_SILENT
+
     fun notifyActionFailed(context: Context, sessionId: String) {
         val id = notificationId(sessionId) + 100_000
         val open = PendingIntent.getActivity(
@@ -103,7 +121,7 @@ object PiNotifier {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val notification = NotificationCompat.Builder(context, CHANNEL_EVENTS)
+        val notification = NotificationCompat.Builder(context, eventChannel(context))
             .setSmallIcon(R.drawable.ic_stat_pi)
             .setContentTitle(context.getString(R.string.action_failed_title))
             .setContentText(context.getString(R.string.action_failed_text))
@@ -193,7 +211,7 @@ object PiNotifier {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val builder = NotificationCompat.Builder(context, CHANNEL_EVENTS)
+        val builder = NotificationCompat.Builder(context, eventChannel(context))
             .setSmallIcon(R.drawable.ic_stat_pi)
             .setContentTitle(title)
             .setContentText(text)
@@ -206,6 +224,18 @@ object PiNotifier {
             .setGroup(GROUP_SESSIONS)
             .setDeleteIntent(dismissPending)
             .addAction(replyAction)
+
+        // 「完成后自动切回前台」在没拿到悬浮窗权限时，用全屏 Intent 兜一层：
+        // 锁屏状态下系统会直接把 MainActivity 弹起来。
+        val wantsForeground = type == AgentMonitor.EventType.COMPLETED &&
+            SettingsStore.get(context).autoForegroundEnabled &&
+            !AppForeground.visible
+        if (wantsForeground &&
+            !AppForeground.canStartFromBackground(context) &&
+            AppForeground.canUseFullScreenIntent(context)
+        ) {
+            builder.setFullScreenIntent(open, true)
+        }
 
         if (type == AgentMonitor.EventType.AWAITING) {
             builder.addAction(abortAction)
@@ -260,7 +290,7 @@ object PiNotifier {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_EVENTS)
+        val notification = NotificationCompat.Builder(context, CHANNEL_EVENTS_SILENT)
             .setSmallIcon(R.drawable.ic_stat_pi)
             .setContentTitle(context.getString(R.string.session_summary_title))
             .setContentText(summaryText)
@@ -270,6 +300,7 @@ object PiNotifier {
             .setAutoCancel(true)
             .setGroup(GROUP_SESSIONS)
             .setGroupSummary(true)
+            .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)

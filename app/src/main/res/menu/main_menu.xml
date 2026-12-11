@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <menu xmlns:android="http://schemas.android.com/apk/res/android">
     <item
+        android:id="@+id/action_find"
+        android:title="@string/find_in_page" />
+    <item
         android:id="@+id/action_share"
         android:title="@string/share_page" />
     <item

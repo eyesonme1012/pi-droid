@@ -20,6 +20,8 @@ import android.os.Environment
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Base64
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
@@ -39,6 +41,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
+import androidx.core.widget.doAfterTextChanged
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -59,6 +62,7 @@ class MainActivity : AppCompatActivity() {
     private var lastBackPress = 0L
     private var pageLoaded = false
     private var streamingAwake = false
+    private var findVisible = false
     private var openedBaseUrl = ""
     private var configuredWhenOpened = false
 
@@ -122,9 +126,27 @@ class MainActivity : AppCompatActivity() {
         binding.refreshButton.setOnClickListener { refreshPage() }
         binding.nativeSettingsButton.setOnClickListener { openSettings() }
         binding.moreButton.setOnClickListener { showMoreMenu() }
+        binding.findButton.setOnClickListener { showFindBar() }
+        binding.findCloseButton.setOnClickListener { hideFindBar() }
+        binding.findPrevButton.setOnClickListener { findStep(forward = false) }
+        binding.findNextButton.setOnClickListener { findStep(forward = true) }
+        binding.findInput.doAfterTextChanged { runFind() }
+        binding.findInput.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                findStep(forward = true)
+                true
+            } else {
+                false
+            }
+        }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                // 搜索栏开着时，返回先关搜索（与浏览器行为一致）。
+                if (findVisible) {
+                    hideFindBar()
+                    return
+                }
                 if (binding.webView.canGoBack()) {
                     binding.webView.goBack()
                     return
@@ -185,12 +207,15 @@ class MainActivity : AppCompatActivity() {
                 pageLoaded = false
                 hideError()
                 binding.progress.isVisible = true
+                // 新页面没有上一个页面的查找结果，清掉计数即可，搜索框留着。
+                binding.findStatus.text = ""
                 applySystemBars(settings.lastPageDark ?: isSystemDark(), savedPageColor())
             },
             onPageFinished = {
                 pageLoaded = true
                 binding.progress.isVisible = false
                 injectBridge(webView)
+                if (findVisible) runFind()
             },
             onVisited = { url ->
                 currentUrl = url
@@ -241,6 +266,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         currentUrl = null
+
+        webView.setFindListener { total, current, _ ->
+            binding.findStatus.text = when {
+                total <= 0 -> getString(R.string.find_no_results)
+                else -> getString(R.string.find_results, current + 1, total)
+            }
+        }
     }
 
     private fun injectBridge(webView: WebView) {
@@ -340,8 +372,54 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadUrl(url: String) {
         hideError()
+        hideFindBar()
         currentUrl = url
         binding.webView.loadUrl(url)
+    }
+
+    /** 「更多 → 页内搜索」和顶部放大镜共用：打开搜索框并接管键盘。 */
+    private fun showFindBar() {
+        if (!pageLoaded) return
+        findVisible = true
+        binding.findBar.isVisible = true
+        binding.findInput.requestFocus()
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.showSoftInput(binding.findInput, InputMethodManager.SHOW_IMPLICIT)
+        if (!binding.findInput.text.isNullOrEmpty()) binding.webView.findAllAsync(binding.findInput.text.toString())
+    }
+
+    private fun hideFindBar() {
+        if (!findVisible) {
+            binding.findBar.isVisible = false
+            return
+        }
+        findVisible = false
+        binding.findBar.isVisible = false
+        binding.findInput.setText("")
+        binding.findStatus.text = ""
+        binding.webView.clearMatches()
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(binding.findInput.windowToken, 0)
+        binding.webView.requestFocus()
+    }
+
+    /** 输入即搜：边打字边高亮，和 Chrome 的页内搜索一致。 */
+    private fun runFind() {
+        if (!findVisible) return
+        val query = binding.findInput.text?.toString().orEmpty()
+        if (query.isEmpty()) {
+            binding.webView.clearMatches()
+            binding.findStatus.text = ""
+            return
+        }
+        binding.webView.findAllAsync(query)
+    }
+
+    private fun findStep(forward: Boolean) {
+        if (!findVisible) return
+        val query = binding.findInput.text?.toString().orEmpty()
+        if (query.isEmpty()) return
+        binding.webView.findNext(forward)
     }
 
     private fun maybePromptBatteryOptimization() {
@@ -416,6 +494,7 @@ class MainActivity : AppCompatActivity() {
         popup.menu.findItem(R.id.action_share).isEnabled = !pageUrl.isNullOrBlank()
         popup.menu.findItem(R.id.action_open_in_browser).isEnabled =
             pageUrl?.startsWith("http") == true
+        popup.menu.findItem(R.id.action_find).isEnabled = pageLoaded
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 R.id.action_share -> {
@@ -424,6 +503,10 @@ class MainActivity : AppCompatActivity() {
                 }
                 R.id.action_open_in_browser -> {
                     currentUrl?.let { openExternal(it, force = true) }
+                    true
+                }
+                R.id.action_find -> {
+                    showFindBar()
                     true
                 }
                 else -> false
@@ -587,6 +670,14 @@ class MainActivity : AppCompatActivity() {
         binding.nativeSettingsButton.imageTintList = tint
         binding.moreButton.imageTintList = tint
         binding.pageTitle.setTextColor(ColorUtils.setAlphaComponent(icon, 230))
+        binding.findBar.setBackgroundColor(resolved)
+        binding.findPrevButton.imageTintList = tint
+        binding.findNextButton.imageTintList = tint
+        binding.findCloseButton.imageTintList = tint
+        binding.findButton.imageTintList = tint
+        binding.findInput.setTextColor(ColorUtils.setAlphaComponent(icon, 235))
+        binding.findInput.setHintTextColor(ColorUtils.setAlphaComponent(icon, 110))
+        binding.findStatus.setTextColor(ColorUtils.setAlphaComponent(icon, 190))
 
         WindowCompat.getInsetsController(window, binding.root).apply {
             isAppearanceLightStatusBars = !dark

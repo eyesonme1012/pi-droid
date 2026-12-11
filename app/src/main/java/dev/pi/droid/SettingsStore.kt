@@ -59,6 +59,16 @@ class SettingsStore private constructor(context: Context) {
         get() = plain.getBoolean(KEY_EXTERNAL_LINKS, true)
         set(value) = plain.edit().putBoolean(KEY_EXTERNAL_LINKS, value).apply()
 
+    /** 任务完成通知是否响铃/振动。关掉后改用静音通道，通知照常出现。 */
+    var notificationSoundEnabled: Boolean
+        get() = plain.getBoolean(KEY_NOTIFICATION_SOUND, true)
+        set(value) = plain.edit().putBoolean(KEY_NOTIFICATION_SOUND, value).apply()
+
+    /** 任务完成后自动把 App 拉到前台并打开完成会话。 */
+    var autoForegroundEnabled: Boolean
+        get() = plain.getBoolean(KEY_AUTO_FOREGROUND, true)
+        set(value) = plain.edit().putBoolean(KEY_AUTO_FOREGROUND, value).apply()
+
     var lastUrl: String?
         get() = plain.getString(KEY_LAST_URL, null)
         set(value) = plain.edit().putString(KEY_LAST_URL, value).apply()
@@ -117,6 +127,8 @@ class SettingsStore private constructor(context: Context) {
         private const val KEY_NOTIFICATIONS = "notifications"
         private const val KEY_KEEP_AWAKE = "keep_awake"
         private const val KEY_EXTERNAL_LINKS = "external_links"
+        private const val KEY_NOTIFICATION_SOUND = "notification_sound"
+        private const val KEY_AUTO_FOREGROUND = "auto_foreground"
         private const val KEY_LAST_URL = "last_url"
         private const val KEY_BATTERY_PROMPT = "battery_prompt"
         private const val KEY_RELOAD_REQUESTED = "reload_requested"

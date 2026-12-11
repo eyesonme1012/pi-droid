@@ -115,3 +115,59 @@
 - 字缩放：`WebSettings.textZoom` + 设置项，适合小屏阅读长回答。
 - 错误页加「复制错误详情」，方便反馈。
 - 通知权限改为首次切后台时再请求，减少冷启动打扰。
+
+# 批次 3：页内搜索 / 提示音开关 / 完成后自动切前台
+
+三个新功能，仍然不引入新依赖。
+
+## 1. 页内搜索（当前会话/页面内查找）
+
+- `activity_main.xml` 顶部栏新增放大镜按钮 `findButton`，下方新增可折叠 `findBar`
+  （输入框 + 「n/m」计数 + 上一个/下一个 + 关闭）。
+- `MainActivity`：
+  - `showFindBar()` / `hideFindBar()` / `runFind()` / `findStep()`；
+  - `WebView.setFindListener` 更新 `findStatus`（0 命中显示「无结果」，否则 `current+1/total`）；
+  - 输入即搜（`doAfterTextChanged` → `findAllAsync`），键盘「搜索」键 = 下一个；
+  - 返回键在搜索栏打开时先关搜索；`loadUrl()` 切换页面时自动关闭；
+  - `onPageFinished` 若搜索栏仍开着会重新查找（刷新后计数不会停在 0）。
+- 「更多」菜单加 `action_find`（页面未加载完成时置灰）。
+
+## 2. 提示音开关
+
+- 通道重要性创建后不可程序修改，所以新增静音通道 `pi_events_silent_v1`
+  （IMPORTANCE_DEFAULT，`setSound(null, null)`，关闭振动）；原 `pi_events_v2` 继续做响铃通道。
+- `SettingsStore.notificationSoundEnabled`（默认开），设置页新增「任务通知提示音」开关。
+- `PiNotifier.eventChannel()` 按开关选通道，`notifyEvent` / `notifyActionFailed` 都走它；
+  汇总通知固定走静音通道 + `setSilent(true)`，避免一次事件响两遍。
+
+## 3. 任务完成后自动切回前台
+
+- `AppForeground`（新文件）：
+  - `visible`：App 是否有 Activity 处于 resumed，由 `PiDroidApp` 的
+    `ActivityLifecycleCallbacks` 用计数维护（避免 Activity 切换被误判成后台）；
+  - `canStartFromBackground()`：Android 10+ 只认「显示在其他应用上层」权限；
+  - `canUseFullScreenIntent()`：API 34+ 用 `NotificationManager.canUseFullScreenIntent()`；
+  - `bringToFront()`：已在 `visible` 时不抢焦点，否则带 `EXTRA_SESSION_ID`
+    `startActivity`，让 `MainActivity` 直接打开完成的那个会话。
+- `MonitorService`：每轮轮询里取第一个 `COMPLETED` 事件，`autoForegroundEnabled` 时
+  通知发完再 `bringToFront`（只拉一次，不因多个会话重复跳转）。
+- `PiNotifier`：`COMPLETED` + 开关开 + 不在前台 + 没有悬浮窗权限 + 允许全屏 Intent 时，
+  给通知加 `setFullScreenIntent(open, true)`（锁屏状态下系统会直接弹起 Activity）。
+- Manifest 加 `SYSTEM_ALERT_WINDOW`、`USE_FULL_SCREEN_INTENT`。
+- 设置页新增「任务完成后自动切回 App」开关 + 权限状态行（未授权时给「去允许」按钮，
+  跳 `ACTION_MANAGE_OVERLAY_PERMISSION`）。
+
+## 验证
+
+```bash
+./scripts/check.sh
+```
+
+- `BUILD SUCCESSFUL`，0 lint error（37 warning，均为改动前既有类型），8/8 JVM 单测通过
+  （debug/release 各跑一遍，共 16 条）。
+- 真机（Android 17 / 25102RKBEC，装的是 21:44 的 debug 包）：设置页新开关与权限状态行渲染正常；
+  `dumpsys notification` 确认 `pi_events_silent_v1`（importance=3、mSound=null、振动关）
+  与 `pi_events_v2`（importance=4、有提示音）并存。
+- 未验证：页内搜索的实际高亮/计数、静音通道的实际投递、自动切前台的端到端
+  （需要一次真实的「运行中 → 完成」状态变化 + 悬浮窗授权；测试时用户正在使用手机，
+  没有强行抢焦点）。

@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.NotificationManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -79,12 +80,16 @@ class SettingsActivity : AppCompatActivity() {
         binding.notificationsSwitch.isChecked = settings.notificationsEnabled
         binding.keepAwakeSwitch.isChecked = settings.keepScreenOn
         binding.externalLinksSwitch.isChecked = settings.openLinksExternally
+        binding.notificationSoundSwitch.isChecked = settings.notificationSoundEnabled
+        binding.autoForegroundSwitch.isChecked = settings.autoForegroundEnabled
         binding.version.text = getString(R.string.version_fmt, BuildConfig.VERSION_NAME)
 
         binding.notificationsSwitch.setOnCheckedChangeListener { _, _ ->
             updateNotificationStatus()
             updateMonitorStatus()
         }
+        binding.autoForegroundSwitch.setOnCheckedChangeListener { _, _ -> updateOverlayStatus() }
+        binding.overlayButton.setOnClickListener { openOverlaySettings() }
         binding.batterySettingsButton.setOnClickListener { BatteryOptimization.open(this) }
         binding.notificationSettingsButton.setOnClickListener {
             val blocked = getSystemService(NotificationManager::class.java)
@@ -116,6 +121,8 @@ class SettingsActivity : AppCompatActivity() {
         binding.notificationsSwitch.isChecked,
         binding.keepAwakeSwitch.isChecked,
         binding.externalLinksSwitch.isChecked,
+        binding.notificationSoundSwitch.isChecked,
+        binding.autoForegroundSwitch.isChecked,
     ).joinToString("\u0000")
 
     /** 防误触：表里有未保存的改动时，返回/点左上角先确认。 */
@@ -139,6 +146,7 @@ class SettingsActivity : AppCompatActivity() {
         updateBatteryStatus()
         updateSecurityWarning()
         updateMonitorStatus()
+        updateOverlayStatus()
         // MainActivity starts/stops the monitor around this activity's
         // lifecycle; refresh once that transition has settled.
         binding.monitorStatus.postDelayed({ updateMonitorStatus() }, 800)
@@ -171,6 +179,27 @@ class SettingsActivity : AppCompatActivity() {
         }
         binding.securityWarning.isVisible = message != null
         binding.securityWarning.text = message
+    }
+
+    /** 自动切回前台靠「显示在其他应用上层」权限；没权限时退回通知的 fullScreenIntent。 */
+    private fun updateOverlayStatus() {
+        val enabled = binding.autoForegroundSwitch.isChecked
+        val granted = AppForeground.canStartFromBackground(this)
+        binding.overlayRow.isVisible = enabled
+        binding.overlayStatus.text = getString(
+            if (granted) R.string.auto_foreground_allowed else R.string.auto_foreground_denied,
+        )
+        binding.overlayButton.isVisible = enabled && !granted
+    }
+
+    private fun openOverlaySettings() {
+        val intent = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:$packageName"),
+        )
+        runCatching { startActivity(intent) }.onFailure {
+            Toast.makeText(this, R.string.auto_foreground_denied, Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun updateBatteryStatus() {
@@ -252,6 +281,8 @@ class SettingsActivity : AppCompatActivity() {
         settings.notificationsEnabled = binding.notificationsSwitch.isChecked
         settings.keepScreenOn = binding.keepAwakeSwitch.isChecked
         settings.openLinksExternally = binding.externalLinksSwitch.isChecked
+        settings.notificationSoundEnabled = binding.notificationSoundSwitch.isChecked
+        settings.autoForegroundEnabled = binding.autoForegroundSwitch.isChecked
         if (baseUrlChanged) settings.lastUrl = null
         // 换密码后旧 Cookie 可能已失效，让主页重新走一次登录。
         if (passwordChanged) settings.reloadRequested = true
